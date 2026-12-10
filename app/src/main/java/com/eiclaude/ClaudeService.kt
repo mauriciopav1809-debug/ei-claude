@@ -215,32 +215,36 @@ class ClaudeService : Service() {
         try {
             val key = Prefs.getApiKey(this)
             if (key == null) { say("A chave da API não está configurada."); return }
-            val resp = AnthropicApi.send(key, text)
-            val content = resp.getJSONArray("content")
-            val replies = mutableListOf<String>()
-            var spoke = false
+            val content = AnthropicApi.send(key, text).getJSONArray("content")
+            val spoken = StringBuilder()
+            var played = false
             for (i in 0 until content.length()) {
                 val blk = content.getJSONObject(i)
                 when (blk.getString("type")) {
-                    "text" -> replies.add(blk.getString("text"))
+                    "text" -> spoken.append(blk.getString("text")).append(' ')
                     "tool_use" -> {
                         val inp = blk.getJSONObject("input")
-                        when (blk.getString("name")) {
-                            "spotify_play" -> try {
-                                SpotifyHelper.play(this, inp.getString("query"))
-                                replies.add("Tocando ${inp.getString("query")}")
-                            } catch (e: Exception) { say("Não consegui abrir o Spotify."); spoke = true }
-                            "spotify_control" -> { SpotifyHelper.control(this, inp.getString("action")); replies.add("Ok: ${inp.getString("action")}") }
-                            "speak" -> { say(inp.getString("text")); replies.add(inp.getString("text")); spoke = true }
+                        val ok = when (blk.getString("name")) {
+                            "play_music" -> Actions.play(this, inp.getString("query"), inp.optString("app", "spotify")).also { played = it }
+                            "media_control" -> { Actions.media(this, inp.getString("action")); true }
+                            "set_timer" -> Actions.timer(this, inp.getInt("seconds"), inp.optString("label", null))
+                            "set_alarm" -> Actions.alarm(this, inp.getInt("hour"), inp.getInt("minute"), inp.optString("label", null))
+                            "open_app" -> Actions.openApp(this, inp.getString("name"))
+                            else -> true
                         }
+                        if (!ok) spoken.append("Não consegui fazer isso no celular. ")
                     }
                 }
             }
-            if (!spoke) content.let {
-                val t = (0 until it.length()).map { i -> it.getJSONObject(i) }.filter { o -> o.getString("type") == "text" }.joinToString(" ") { o -> o.getString("text") }
-                if (t.isNotBlank()) say(t)
+            // Remove marcas de citacao da busca e markdown antes de falar
+            val reply = spoken.toString().replace(Regex("[*#_`]"), "").replace(Regex("\\s+"), " ").trim()
+            lastReply = reply.ifBlank { "-" }
+            AnthropicApi.remember(text, reply)
+            if (reply.isNotBlank()) {
+                // Se a musica ja vai tocar, fala antes de o som subir; senao fala normalmente
+                say(reply)
+                if (played) Actions.media(this, "resume")
             }
-            lastReply = replies.joinToString(" | ").ifBlank { "-" }
         } catch (e: Exception) {
             lastReply = "Erro: ${e.message}"
             say(if (e.message?.contains("inválida") == true) "A chave da API é inválida." else "Deu erro, verifique a internet.")
