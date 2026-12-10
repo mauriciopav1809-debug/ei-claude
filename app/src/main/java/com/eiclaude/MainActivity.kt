@@ -22,7 +22,7 @@ class MainActivity : AppCompatActivity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            b.tvStatus.text = "Status: ${ClaudeService.status}"
+            b.tvStatus.text = "Versão ${BuildConfig.VERSION_NAME}\nStatus: ${ClaudeService.status}"
             b.tvLast.text = "Último: ${ClaudeService.lastCommand}\nResposta: ${ClaudeService.lastReply}"
             b.btnToggle.text = if (ClaudeService.isRunning) "Parar" else "Iniciar"
             handler.postDelayed(this, 1000)
@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
     private fun hasMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun askPerms() {
-        val p = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        val p = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
         if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.POST_NOTIFICATIONS)
         val need = p.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) perms.launch(need.toTypedArray())

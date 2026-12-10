@@ -153,20 +153,21 @@ class ClaudeService : Service() {
     }
 
     // Comando: reconhecimento do Google (online, melhor qualidade); se falhar, Vosk
-    private fun listenCommand() {
+    private fun listenCommand(followUp: Boolean = false) {
+        if (followUp) setStatus("Pode continuar...")
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { thread { voskCommand() }; return }
         val sr = SpeechRecognizer.createSpeechRecognizer(this)
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onResults(r: Bundle?) {
                 val t = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 sr.destroy()
-                if (t.isNotBlank()) thread { process(t) } else thread { voskCommand() }
+                if (t.isNotBlank()) thread { process(t) } else if (followUp) thread { listenWake() } else thread { voskCommand() }
             }
             override fun onError(error: Int) {
                 sr.destroy()
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    thread { say("Não entendi."); listenWake() }
-                } else thread { voskCommand() }
+                    thread { if (!followUp) say("Não entendi."); listenWake() }
+                } else if (followUp) thread { listenWake() } else thread { voskCommand() }
             }
             override fun onReadyForSpeech(p: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -212,44 +213,33 @@ class ClaudeService : Service() {
     private fun process(text: String) {
         lastCommand = text
         setStatus("Pensando: $text")
+        var followUp = false
         try {
             val key = Prefs.getApiKey(this)
             if (key == null) { say("A chave da API não está configurada."); return }
-            val content = AnthropicApi.send(key, text).getJSONArray("content")
-            val spoken = StringBuilder()
-            var played = false
-            for (i in 0 until content.length()) {
-                val blk = content.getJSONObject(i)
-                when (blk.getString("type")) {
-                    "text" -> spoken.append(blk.getString("text")).append(' ')
-                    "tool_use" -> {
-                        val inp = blk.getJSONObject("input")
-                        val ok = when (blk.getString("name")) {
-                            "play_music" -> Actions.play(this, inp.getString("query"), inp.optString("app", "spotify")).also { played = it }
-                            "media_control" -> { Actions.media(this, inp.getString("action")); true }
-                            "set_timer" -> Actions.timer(this, inp.getInt("seconds"), inp.optString("label", null))
-                            "set_alarm" -> Actions.alarm(this, inp.getInt("hour"), inp.getInt("minute"), inp.optString("label", null))
-                            "open_app" -> Actions.openApp(this, inp.getString("name"))
-                            else -> true
-                        }
-                        if (!ok) spoken.append("Não consegui fazer isso no celular. ")
-                    }
+            val reply = AnthropicApi.ask(key, text) { name, inp ->
+                when (name) {
+                    "play_music" -> if (Actions.play(this, inp.getString("query"), inp.optString("app", "spotify"))) "Tocando." else "Não consegui tocar."
+                    "media_control" -> { Actions.media(this, inp.getString("action")); "Feito." }
+                    "set_timer" -> if (Actions.timer(this, inp.getInt("seconds"), inp.optString("label", null))) "Timer criado." else "Falhou."
+                    "set_alarm" -> if (Actions.alarm(this, inp.getInt("hour"), inp.getInt("minute"), inp.optString("label", null))) "Alarme criado." else "Falhou."
+                    "open_app" -> if (Actions.openApp(this, inp.getString("name"))) "Aberto." else "App não encontrado."
+                    "list_events" -> Agenda.list(this, inp.getString("start_date"), inp.getInt("days"))
+                    "create_event" -> Agenda.create(this, inp.getString("title"), inp.getString("start"),
+                        inp.optInt("duration_minutes", 60), inp.optBoolean("all_day", false), inp.optString("calendar", "Tarefas"))
+                    else -> "Ferramenta desconhecida."
                 }
-            }
-            // Remove marcas de citacao da busca e markdown antes de falar
-            val reply = spoken.toString().replace(Regex("[*#_`]"), "").replace(Regex("\\s+"), " ").trim()
+            }.replace(Regex("[*#_`]"), "").replace(Regex("\\s+"), " ").trim()
             lastReply = reply.ifBlank { "-" }
-            AnthropicApi.remember(text, reply)
-            if (reply.isNotBlank()) {
-                // Se a musica ja vai tocar, fala antes de o som subir; senao fala normalmente
-                say(reply)
-                if (played) Actions.media(this, "resume")
-            }
+            if (reply.isNotBlank()) say(reply)
+            // Conversa continua: se nao estiver tocando musica, abre o microfone de novo por alguns segundos
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            followUp = !am.isMusicActive
         } catch (e: Exception) {
             lastReply = "Erro: ${e.message}"
-            say(if (e.message?.contains("inválida") == true) "A chave da API é inválida." else "Deu erro, verifique a internet.")
+            say(if (e.message?.contains("inválida") == true) "A chave da API é inválida." else "Deu erro: " + (e.message ?: "verifique a internet").take(80))
         } finally {
-            listenWake()
+            if (followUp) main.post { listenCommand(followUp = true) } else listenWake()
         }
     }
 
